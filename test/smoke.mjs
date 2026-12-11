@@ -1791,9 +1791,49 @@ expect(restartSection !== undefined && restartSection.opts.priority === -6,
   "a fresh activation must win the cell RELATIVE to the shipped priority (-5 - 1), got "
     + (restartSection === undefined ? "none" : restartSection.opts.priority));
 officialPriority = 0;
+  /* reorder must not reset the selection, and a second drag must still commit */
+{
+  snapshot = { view: { writable: true, revision: 4, namespaces: [
+    { ns: "llm-pi-ai", revision: 4, value: { providers: { gatewayA: providerA, gatewayB: providerB, presetA: providerC } } }
+  ] } };
+  store.set("dsh-model-organizer.providerOrder", JSON.stringify(["gatewayA", "gatewayB", "presetA"]));
+  tree = render();
+  await tick();
+  tree = render();
+  collect(tree, (node) => node.props && node.props["data-mo"] === "page-provider" && node.props["data-mo-id"] === "gatewayA")[0].props.onClick();
+  tree = render();
+  const rows = () => collect(tree, byAttr("page-provider")).filter((row) => row.props["data-mo-official"] !== "true");
+  const dragStart = (row) => row.props.onDragStart({ dataTransfer: { setData() {}, effectAllowed: "" }, currentTarget: { blur() {}, getBoundingClientRect() { return { top: 0, height: 20 }; } } });
+  const dragOver = (row, y) => row.props.onDragOver({ preventDefault() {}, clientY: y, currentTarget: { getBoundingClientRect() { return { top: 0, height: 20, left: 0, width: 100 }; } } });
+  const drop = (row) => row.props.onDrop({ preventDefault() {}, currentTarget: { blur() {} } });
+
+  dragStart(rows()[0]);
+  dragOver(rows()[1], 30);
+  drop(rows()[0]);
+  tree = render();
+  await tick();
+  tree = render();
+  expect(rows().map((row) => row.props["data-mo-id"]).join("|") === "gatewayB|gatewayA|presetA",
+    "the first drag must reorder the rail, got " + rows().map((row) => row.props["data-mo-id"]).join("|"));
+  expect(flattenText(collect(tree, byAttr("page-detail"))[0]).join(" ").indexOf("示例网关 A") !== -1,
+    "reordering must not reset the selected provider to the first row");
+  expect(JSON.parse(store.get("dsh-model-organizer.providerOrder")).join("|") === "gatewayB|gatewayA|presetA",
+    "the new order must persist to localStorage");
+
+  dragStart(rows()[0]);
+  dragOver(rows()[1], 30);
+  drop(rows()[0]);
+  tree = render();
+  await tick();
+  tree = render();
+  expect(rows().map((row) => row.props["data-mo-id"]).join("|") === "gatewayA|gatewayB|presetA",
+    "a second drag must still reorder, got " + rows().map((row) => row.props["data-mo-id"]).join("|"));
+  expect(flattenText(collect(tree, byAttr("page-detail"))[0]).join(" ").indexOf("示例网关 A") !== -1,
+    "the second drag must keep the selected provider");
+}
+
+console.log("smoke: 3 seats, read-only official rows, single-line model rows + details dialog + dialog focus trap, single-mutate model writes, fetch picker, add-provider, panel head with <2 providers, priority handover, settings/credential writes verified, reasoning-level repair verified, per-model effort memory verified, group expansion memory verified, built-in route editing verified, official route discovery verified, official row counts/badge verified, selection indicator verified, provider display-name editing verified");
 if (failures.length > 0) {
   console.error("FAIL\n - " + failures.join("\n - "));
   process.exitCode = 1;
-} else {
-  console.log("smoke: 3 seats, read-only official rows, single-line model rows + details dialog + dialog focus trap, single-mutate model writes, fetch picker, add-provider, panel head with <2 providers, priority handover, settings/credential writes verified, reasoning-level repair verified, per-model effort memory verified, group expansion memory verified, built-in route editing verified, official route discovery verified, official row counts/badge verified, selection indicator verified, provider display-name editing verified");
 }
