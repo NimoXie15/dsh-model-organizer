@@ -369,8 +369,8 @@ const failures = [];
 const expect = (condition, message) => { if (!condition) failures.push(message); };
 
 const names = registrations.map((row) => row.opts.name).sort();
-expect(registrations.length === 3, "expected 3 seat registrations, got " + names.join(","));
-for (const name of ["conversation.input.model", "settings.models.footer", "settings.section"]) {
+expect(registrations.length === 4, "expected 3 seat registrations + the bundle config slot, got " + names.join(","));
+for (const name of ["conversation.input.model", "settings.models.footer", "settings.section", "plugins.bundle.config"]) {
   expect(names.indexOf(name) !== -1, "seat is no longer registered: " + name);
 }
 /* Takeover is ON by default, and that is a REGISTRATION decision: the section entry uses
@@ -1832,7 +1832,78 @@ officialPriority = 0;
     "the second drag must keep the selected provider");
 }
 
-console.log("smoke: 3 seats, read-only official rows, single-line model rows + details dialog + dialog focus trap, single-mutate model writes, fetch picker, add-provider, panel head with <2 providers, priority handover, settings/credential writes verified, reasoning-level repair verified, per-model effort memory verified, group expansion memory verified, built-in route editing verified, official route discovery verified, official row counts/badge verified, selection indicator verified, provider display-name editing verified");
+/* ---- 插件配置项：默认显示官方模型界面 -------------------------------------- */
+{
+  const configSeat = registrations.filter((row) => row.opts.name === "plugins.bundle.config").pop();
+  expect(configSeat !== undefined && configSeat.opts.key === "@nimoxie/dsh-model-organizer",
+    "the bundle config slot must be registered under this package's name");
+  expect(store.get("dsh-model-organizer.showOfficialByDefault") === undefined,
+    "the default-official preference must start unset (unchecked)");
+  let configTree = resolve(configSeat.comp({ t: bind("model-organizer") }), "plugin-config");
+  let configBox = collect(configTree, byAttr("config-show-official"))[0];
+  expect(configBox !== undefined && configBox.props.type === "checkbox" && configBox.props.checked === false,
+    "the plugin config must show an unchecked checkbox by default");
+  expect(flattenText(configTree).join(" ").indexOf("默认显示官方模型界面") !== -1,
+    "the config item must carry its label");
+  /* 勾选：立即生效（让官方页赢），并落 localStorage。 */
+  fakeDocument.querySelectorAll = () => [];
+  configBox.props.onChange({ target: { checked: true } });
+  configTree = resolve(configSeat.comp({ t: bind("model-organizer") }), "plugin-config");
+  configBox = collect(configTree, byAttr("config-show-official"))[0];
+  expect(configBox.props.checked === true && store.get("dsh-model-organizer.showOfficialByDefault") === "true",
+    "checking the config item must persist and show as checked");
+  let latestSection = registrations.filter((row) => row.opts.name === "settings.section").pop();
+  expect(latestSection.opts.priority === officialPriority + 1,
+    "checking the item must hand the Models cell over to the official page, got " + latestSection.opts.priority);
+  /* 取消勾选：回到本插件页（默认）。 */
+  configBox.props.onChange({ target: { checked: false } });
+  configTree = resolve(configSeat.comp({ t: bind("model-organizer") }), "plugin-config");
+  configBox = collect(configTree, byAttr("config-show-official"))[0];
+  expect(configBox.props.checked === false && store.get("dsh-model-organizer.showOfficialByDefault") === "false",
+    "unchecking the config item must persist and show as unchecked");
+  latestSection = registrations.filter((row) => row.opts.name === "settings.section").pop();
+  expect(latestSection.opts.priority === officialPriority - 1,
+    "unchecking the item must let this plugin's page win again, got " + latestSection.opts.priority);
+
+  /* 勾选状态下，临时点回本插件页后关闭设置：应按偏好回到官方页，而不是写死本插件页。 */
+  store.set("dsh-model-organizer.showOfficialByDefault", "true");
+  fakeDocument.querySelectorAll = (selector) => (selector === "button" ? navCells.concat(decoyCells) : []);
+  observers.forEach((observer) => observer.cb());
+  fakeDocument.querySelectorAll = () => [];
+  const beforeClosingWithOfficialDefault = registrations.filter((row) => row.opts.name === "settings.section").length;
+  observers.forEach((observer) => observer.cb());
+  await tick();
+  const afterClosingWithOfficialDefault = registrations.filter((row) => row.opts.name === "settings.section").length;
+  latestSection = registrations.filter((row) => row.opts.name === "settings.section").pop();
+  expect(afterClosingWithOfficialDefault === beforeClosingWithOfficialDefault + 1 && latestSection.opts.priority === officialPriority + 1,
+    "closing settings with the official-page preference must restore the official default, got "
+      + latestSection.opts.priority + " / +" + (afterClosingWithOfficialDefault - beforeClosingWithOfficialDefault));
+  /* 把现场恢复为未勾选，避免影响后面的激活检查。 */
+  configBox = collect(resolve(configSeat.comp({ t: bind("model-organizer") }), "plugin-config"), byAttr("config-show-official"))[0];
+  configBox.props.onChange({ target: { checked: false } });
+  expect(store.get("dsh-model-organizer.showOfficialByDefault") === "false", "restore unchecked preference");
+  expect(registrations.filter((row) => row.opts.name === "settings.section").pop().opts.priority === officialPriority - 1,
+    "restoring the unchecked preference must re-take the Models cell");
+
+  /* 全新激活：偏好为 true 时必须以官方页为默认（优先级比 shipped 高 1），且与 shipped 的绝对优先级无关。 */
+  store.set("dsh-model-organizer.showOfficialByDefault", "true");
+  officialPriority = -5;
+  const beforeActivation = restarts.length;
+  plugin.apply({
+    effect(fn) { const dispose = fn(); return typeof dispose === "function" ? dispose : () => {}; },
+    inject(names, cb) { cb(restartScope); },
+    locale: ctx.locale,
+    logger: { warn() {}, info() {} }
+  });
+  const preferredActivation = restarts.slice(beforeActivation).filter((row) => row.opts.name === "settings.section").pop();
+  expect(preferredActivation !== undefined && preferredActivation.opts.priority === officialPriority + 1,
+    "a fresh activation with the preference checked must let the shipped page win (shipped " + officialPriority + " + 1), got "
+      + (preferredActivation === undefined ? "none" : preferredActivation.opts.priority));
+  officialPriority = 0;
+  store.delete("dsh-model-organizer.showOfficialByDefault");
+}
+
+console.log("smoke: 3 seats + plugin config, read-only official rows, single-line model rows + details dialog + dialog focus trap, single-mutate model writes, fetch picker, add-provider, panel head with <2 providers, priority handover, settings/credential writes verified, reasoning-level repair verified, per-model effort memory verified, group expansion memory verified, built-in route editing verified, official route discovery verified, official row counts/badge verified, selection indicator verified, provider display-name editing verified, default-official preference verified");
 if (failures.length > 0) {
   console.error("FAIL\n - " + failures.join("\n - "));
   process.exitCode = 1;
