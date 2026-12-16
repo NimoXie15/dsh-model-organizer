@@ -33,7 +33,8 @@
 
 - 页面数据来自 `configForms.describe()` 的同一个 mirror；写入走 `remote.settings.mutate`（`set`/`unset`，`providers.<route>.<field>`），密钥走 `remote.credentials`。
 - 左栏 = `remote.llm.listConfigurableProviders()` 目录 ∪ `llm-pi-ai` 设置里的 `providers`。`declared === true` 是用户手工声明的自定义路由；`false` 是目录预设。写反过一次，预设那格就恒灰。
-- **官方路由的地址在自己的 settings 命名空间**：`deepseek-official` → `settingsNs: "llm-deepseek"`、`settingsPath: []`；写的是命名空间**根**的 `baseURL`、`apiKeyEnv`、`models`，不是 `providers/`。模型 schema 用 `inputModalities`，编辑时保留本页不展示的字段（`systemPromptUpdate`、`imagePixelBudget` 等）。
+- **模型编辑必须保真**：`modelsFromDraft` / `officialModelsFromRows` 用原始模型对象作底，再改本页字段；pi-ai 的 `compat` 等隐藏字段不能丢。`context`/`maxTokens` 的 K/M 只是显示舍入：输入框原文没改时写回原整数（`1048576` 显示 `1M`，保存仍是 `1048576`），改过才用解析值。新建/拉取的行带原值（`contextValue`/`maxTokensValue`）以便同样保留。
+- **官方路由的地址在自己的 settings 命名空间**：`deepseek-official` → `settingsNs: "llm-deepseek"`、`settingsPath: []`；写的是命名空间**根**的 `baseURL`、`apiKeyEnv`、`models`，不是 `providers/`。模型 schema 用 `inputModalities`，编辑时保留本页不展示的字段（`systemPromptUpdate`、`imagePixelBudget`、`imageTargetBytes` 等）；**关闭图片输入时要删除后两者**，否则纯文本模型带图片限额会被 schema 拒绝。
 - **`deepseek-account` 没有可写命名空间**：选中只显示只读说明；不要把它接进编辑器。
 - **官方路由测速靠 host 半截**：`lib/index.js` 给 `llm-deepseek` 注册 model discovery，回调调用 `llm.listModels(provider)`（官方适配器自己的密钥检查；官方端点会请求 `/models`）；空列表转错误。客户端只调 `remote.llm.discoverModels(ns, { provider })`。
 - **官方行的交互**：两行点击只选中；「官方」小按钮在右侧详情头（`official-open`）；行尾是模型数，不是箭头/按钮。选中只加 `box-shadow` 左条，字体保持原样（API 行正常、account 只读灰）。account 的弱化用文字颜色，不要用整行 `opacity`，否则指示条也被压暗。
@@ -77,7 +78,7 @@
 node test/smoke.mjs      # 或 npm test
 ```
 
-覆盖：三个座位注册 + 插件配置槽位；设置页三态；拖拽/编辑真的写配置（含排序不重置选中、连续两次拖拽）；模型增删改走单次 `mutate`；空 ID 在写前被拒；密钥只走 `credentials.set`；接管/交还优先级（含「默认显示官方模型界面」默认未勾选、切换、关闭恢复与全新激活）；官方 API Key 路由编辑 + host discovery；推理等级修复；本机偏好（顺序/隐藏/等级记忆/分组展开）；弹窗焦点与拖拽；显示名编辑。
+覆盖：三个座位注册 + 插件配置槽位；设置页三态；拖拽/编辑真的写配置（含排序不重置选中、连续两次拖拽）；模型增删改走单次 `mutate`；空 ID 在写前被拒；密钥只走 `credentials.set`；模型字段/容量保真（隐藏 `compat`、未改的 `1048576` 不因显示舍入变 `1000000`、关闭图片时清图片限额）；接管/交还优先级（含「默认显示官方模型界面」默认未勾选、切换、关闭恢复与全新激活）；官方 API Key 路由编辑 + host discovery；推理等级修复；本机偏好（顺序/隐藏/等级记忆/分组展开）；弹窗焦点与拖拽；显示名编辑；原生 select 深浅两套 option/optgroup 规则与注入样式无死类。
 
 每条关键机制都做过「故意改坏 → 必须失败」的反向对照。座位渲染抛错会被静默弃权，这是提交前唯一能撞出这类错误的手段——改座位注册或页面结构后先跑它。
 

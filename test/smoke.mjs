@@ -394,7 +394,7 @@ const providerC = { displayName: "预设 A", baseURL: "https://catalog-a.example
 snapshot = { view: { writable: true, revision: 4, namespaces: [
     { ns: "llm-pi-ai", revision: 4, user: null, value: { providers: { gatewayA: providerA, gatewayB: providerB, presetA: providerC } } },
     { ns: "llm-deepseek", revision: 4, value: { baseURL: "https://api.deepseek.com/anthropic", apiKeyEnv: "DEEPSEEK_API_KEY", models: [
-      { id: "deepseek-flash", name: "DeepSeek-Flash", contextWindow: 1048576, inputModalities: ["text", "image"], systemPromptUpdate: "in-history" },
+      { id: "deepseek-flash", name: "DeepSeek-Flash", contextWindow: 1048576, maxTokens: 131072, inputModalities: ["text", "image"], systemPromptUpdate: "in-history", imagePixelBudget: "low", imageTargetBytes: 204800 },
       { id: "deepseek-v4-pro", name: "DeepSeek-Pro", contextWindow: 1048576, inputModalities: ["text"] }
     ] } }
   ] } };
@@ -573,7 +573,7 @@ expect(takeoverCalls.length === 2 && takeoverCalls[1] === false,
   collect(tree, byAttr("official-model-name"))[0].props.onChange({ target: { value: "DeepSeek-Flash-2" } });
   tree = render();
   const vision = collect(tree, byAttr("official-model-vision"))[0];
-  vision.props.onChange({ target: { checked: true } });
+  vision.props.onChange({ target: { checked: false } });
   tree = render();
   collect(tree, byAttr("official-model-save"))[0].props.onClick();
   await tick();
@@ -581,8 +581,10 @@ expect(takeoverCalls.length === 2 && takeoverCalls[1] === false,
   const edited = editWrite.ops[0].value.filter((model) => model.id === "deepseek-flash")[0];
   expect(mutations.length === beforeEdit + 1 && edited !== undefined
     && edited.name === "DeepSeek-Flash-2" && edited.systemPromptUpdate === "in-history"
-    && edited.inputModalities.join("+") === "text+image",
-    "editing must preserve hidden fields and rewrite the shown ones: " + JSON.stringify(edited));
+    && edited.inputModalities.join("+") === "text"
+    && edited.contextWindow === 1048576 && edited.maxTokens === 131072
+    && edited.imagePixelBudget === undefined && !("imageTargetBytes" in edited),
+    "editing must preserve hidden fields/exact capacities and drop image limits when vision is turned off: " + JSON.stringify(edited));
 
   /* per-model test: the host half registers discovery for this namespace, so the
      button asks the official adapter to list its models (its own key check). */
@@ -687,9 +689,18 @@ expect(rowDots.length === 2 && rowDots.every((dot) => dot.props["data-mo-on"] ==
 const baseField = parentOf(tree, byAttr("page-base-url"));
 expect(baseField !== undefined && baseField.props.style.flexDirection === "column", "detail fields must stack label above control");
 const injected = fakeDocument.head.children.map((node) => node.textContent || "").join("\n");
-expect(injected.indexOf(".dsh-mo-pagerow{display:flex;flex-direction:column;") !== -1, "the page-row class must carry the row layout");
-for (const rule of [".dsh-mo-list .dsh-mo-head{cursor:grab;}", ".dsh-mo-pagerow:hover{", ".dsh-mo-head:hover{"]) {
+expect(injected.indexOf(".dsh-mo-pagerow") === -1 && injected.indexOf(".dsh-mo-grip") === -1,
+  "retired inline-editor classes must not stay in the injected sheet");
+for (const rule of [".dsh-mo-list .dsh-mo-head{cursor:grab;}", ".dsh-mo-head:hover{", ".dsh-mo-list{display:flex;flex-direction:column;gap:2px;margin-top:2px;}"]) {
   expect(injected.indexOf(rule) !== -1, "the injected sheet must keep " + rule);
+}
+for (const rule of [
+  ".dsh-mo-select option{background-color:#1f1f22;color:#ececf0;}",
+  ".dsh-mo-select optgroup{background-color:#1f1f22;color:#ececf0;}",
+  "body:not([data-ds-dark-theme]) .dsh-mo-select option{background-color:#fff;color:#1c1c1e;}",
+  "body:not([data-ds-dark-theme]) .dsh-mo-select optgroup{background-color:#fff;color:#1c1c1e;}"
+]) {
+  expect(injected.indexOf(rule) !== -1, "the native select needs explicit dark and light option colours: " + rule);
 }
 
 /* Hover is a sheet concern here: the resting paint is inline, so these rules are the
@@ -1832,6 +1843,56 @@ officialPriority = 0;
     "the second drag must keep the selected provider");
 }
 
+/* ---- editing a pi-ai model: hidden fields and exact capacities survive --------
+   K/M is only the display spelling. A dialog save must not round 1048576 to 1000000
+   or drop fields the dialog does not show (compat, ...). */
+{
+  snapshot = { view: { writable: true, revision: 5, namespaces: [
+    { ns: "llm-pi-ai", revision: 5, value: { providers: { preserveG: {
+      displayName: "保真网关", api: "openai-completions", baseURL: "https://preserve.example.com/v1", apiKeyEnv: "PRESERVEG_API_KEY",
+      models: [{ id: "exact-model", name: "Exact", contextWindow: 1048576, maxTokens: 131072, input: ["text", "image"],
+        compat: { supportsStore: false, supportsReasoningEffort: true }, reasoningEfforts: { off: null, high: "high" } }]
+    } } } }
+  ] } };
+  tree = render();
+  await tick();
+  tree = render();
+  const exactRow = () => collect(tree, byAttr("page-model")).filter((row) => row.props["data-mo-id"] === "exact-model")[0];
+  expect(exactRow() !== undefined, "the exact-capacity fixture must render its model row");
+  exactRow().props.onClick();
+  tree = render();
+  expect(collect(tree, byAttr("model-dialog-context"))[0].props.value === "1M"
+    && collect(tree, byAttr("model-dialog-max"))[0].props.value === "131K",
+    "the dialog still shows compact K/M spellings");
+  const beforeKeep = mutations.length;
+  collect(tree, byAttr("model-dialog-name"))[0].props.onChange({ target: { value: "Exact 2" } });
+  tree = render();
+  collect(tree, byAttr("model-dialog-save"))[0].props.onClick();
+  await tick();
+  tree = render();
+  const keepWrite = mutations[mutations.length - 1];
+  const kept = keepWrite && keepWrite.ops[0].value[0];
+  expect(mutations.length === beforeKeep + 1 && kept !== undefined && kept.name === "Exact 2",
+    "the name edit must be written exactly once: " + JSON.stringify(keepWrite && keepWrite.ops));
+  expect(kept.contextWindow === 1048576 && kept.maxTokens === 131072,
+    "an untouched K/M field must keep the exact stored integer, not the display rounding: " + JSON.stringify(kept));
+  expect(kept.compat && kept.compat.supportsStore === false && kept.compat.supportsReasoningEffort === true
+    && kept.reasoningEfforts && kept.reasoningEfforts.off === null && kept.reasoningEfforts.high === "high",
+    "fields the dialog does not show (compat, reasoningEfforts values) must survive a save: " + JSON.stringify(kept));
+
+  /* Changing one capacity writes the typed value; the untouched one stays exact. */
+  exactRow().props.onClick();
+  tree = render();
+  collect(tree, byAttr("model-dialog-context"))[0].props.onChange({ target: { value: "2M" } });
+  tree = render();
+  collect(tree, byAttr("model-dialog-save"))[0].props.onClick();
+  await tick();
+  tree = render();
+  const changed = mutations[mutations.length - 1].ops[0].value[0];
+  expect(changed.contextWindow === 2000000 && changed.maxTokens === 131072 && changed.compat !== undefined,
+    "a typed capacity must replace the old one while the other exact value/hidden fields stay: " + JSON.stringify(changed));
+}
+
 /* ---- 插件配置项：默认显示官方模型界面 -------------------------------------- */
 {
   const configSeat = registrations.filter((row) => row.opts.name === "plugins.bundle.config").pop();
@@ -1903,7 +1964,7 @@ officialPriority = 0;
   store.delete("dsh-model-organizer.showOfficialByDefault");
 }
 
-console.log("smoke: 3 seats + plugin config, read-only official rows, single-line model rows + details dialog + dialog focus trap, single-mutate model writes, fetch picker, add-provider, panel head with <2 providers, priority handover, settings/credential writes verified, reasoning-level repair verified, per-model effort memory verified, group expansion memory verified, built-in route editing verified, official route discovery verified, official row counts/badge verified, selection indicator verified, provider display-name editing verified, default-official preference verified");
+console.log("smoke: 3 seats + plugin config, read-only official rows, single-line model rows + details dialog + dialog focus trap, single-mutate model writes, fetch picker, add-provider, panel head with <2 providers, priority handover, settings/credential writes verified, reasoning-level repair verified, per-model effort memory verified, group expansion memory verified, built-in route editing verified, official route discovery verified, official row counts/badge verified, selection indicator verified, provider display-name editing verified, default-official preference verified, model field/capacity preservation verified");
 if (failures.length > 0) {
   console.error("FAIL\n - " + failures.join("\n - "));
   process.exitCode = 1;
