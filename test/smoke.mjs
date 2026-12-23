@@ -769,8 +769,8 @@ const dialogMarkers = dialogNodes.map((node) => node.props["data-mo"]);
 expect(dialogMarkers[0] === "model-dialog" && dialogMarkers[1] === "model-dialog-card",
   "the dialog container must wrap its card, got " + dialogMarkers.slice(0, 3).join(","));
 for (const marker of ["model-dialog", "model-dialog-card", "model-dialog-close", "model-dialog-id", "model-dialog-name",
-  "model-dialog-context", "model-dialog-max", "model-dialog-text", "model-dialog-image", "model-dialog-reasoning-option",
-  "model-dialog-level", "model-dialog-level-value", "model-dialog-level-add", "model-dialog-level-remove",
+  "model-dialog-context", "model-dialog-max", "model-dialog-input", "model-dialog-input-option", "model-dialog-input-hint",
+  "model-dialog-reasoning-option", "model-dialog-level", "model-dialog-level-value", "model-dialog-level-add", "model-dialog-level-remove",
   "model-dialog-switch", "model-dialog-delete", "model-dialog-cancel", "model-dialog-save"]) {
   expect(dialogMarkers.indexOf(marker) !== -1, "the details dialog must render " + marker);
 }
@@ -783,10 +783,13 @@ expect(collect(tree, byAttr("model-dialog-name"))[0].props.value === "", "an unn
 expect(collect(tree, byAttr("model-dialog-context"))[0].props.value === "1M", "the dialog must spell the context window");
 expect(collect(tree, byAttr("model-dialog-max"))[0].props.value === "384K", "the dialog must spell the max tokens");
 expect(collect(tree, byAttr("model-dialog-id"))[0].props.style.boxSizing === "border-box", "the dialog's controls must use border-box");
-const textBox = collect(tree, byAttr("model-dialog-text"))[0];
-expect(textBox.props.type === "checkbox" && textBox.props.checked === true && textBox.props.disabled === true,
-  "text input is always on and read-only in the dialog");
-expect(collect(tree, byAttr("model-dialog-image"))[0].props.checked === true, "the vision checkbox must reflect the stored capabilities");
+const inputOptions = collect(tree, byAttr("model-dialog-input-option"));
+expect(inputOptions.length === 3 && inputOptions.map((node) => node.props["data-mo-id"]).join(",") === "inherit,text,image",
+  "the input-modality control must offer inherit, text-only and text+image");
+expect(inputOptions.filter((node) => node.props["aria-checked"] === "true").map((node) => node.props["data-mo-id"]).join(",") === "image",
+  "the stored explicit image capability must select text+image");
+expect(flattenText(collect(tree, byAttr("model-dialog-input-hint"))[0]).join(" ").indexOf("继承") !== -1,
+  "the dialog must explain what Inherit means");
 expect(collect(tree, byAttr("model-dialog-switch"))[0].props["data-mo-id"] === "DeepSeek-V4-Flash", "the dialog's enable switch belongs to its row");
 expect(collect(tree, byAttr("model-dialog-delete")).length === 1, "editing an existing model offers delete");
 
@@ -822,6 +825,8 @@ expect(collect(tree, byAttr("model-dialog")).length === 1, "Add model must open 
 expect(flattenText(collect(tree, byAttr("model-dialog-card"))[0]).join(" ").indexOf("添加模型") !== -1,
   "the new-model dialog must carry its own title");
 expect(collect(tree, byAttr("model-dialog-id"))[0].props.value === "", "the new-model dialog must start empty");
+expect(collect(tree, byAttr("model-dialog-input-option")).filter((node) => node.props["aria-checked"] === "true").map((node) => node.props["data-mo-id"]).join(",") === "inherit",
+  "a brand-new model with no reported capabilities must start as Inherit");
 expect(collect(tree, byAttr("model-dialog-delete")).length === 0, "a model that does not exist yet must not offer delete");
 
 /* an empty id is refused on the dialog before any write */
@@ -843,8 +848,10 @@ collect(tree, byAttr("model-dialog-context"))[0].props.onChange({ target: { valu
 tree = render();
 collect(tree, byAttr("model-dialog-max"))[0].props.onChange({ target: { value: "8K" } });
 tree = render();
-collect(tree, byAttr("model-dialog-image"))[0].props.onChange({ target: { checked: true } });
+collect(tree, byAttr("model-dialog-input-option")).filter((node) => node.props["data-mo-id"] === "image")[0].props.onClick();
 tree = render();
+expect(collect(tree, byAttr("model-dialog-input-option")).filter((node) => node.props["aria-checked"] === "true").map((node) => node.props["data-mo-id"]).join(",") === "image",
+  "choosing text+image must become the active input mode");
 expect(collect(tree, byAttr("model-dialog-name"))[0].props.value === "全新模型", "typing must reach the dialog row");
 collect(tree, byAttr("model-dialog-reasoning-option")).filter((node) => node.props["data-mo-id"] === "custom")[0].props.onClick();
 tree = render();
@@ -871,7 +878,7 @@ if (modelWrite) {
   const written = modelWrite.ops[0].value;
   expect(written.length === 3 && written[2].id === "brand-new", "the written array must carry the new model");
   expect(written[2].name === "全新模型", "the dialog's display name must be written, got " + JSON.stringify(written[2]));
-  expect(written[2].input.join(",") === "text,image", "the vision checkbox must write image input");
+  expect(written[2].input.join(",") === "text,image", "choosing text+image must write image input");
   expect(written[2].contextWindow === 64000 && written[2].maxTokens === 8000, "the capacities must be parsed: " + JSON.stringify(written[2]));
   expect(JSON.stringify(written[2].reasoningEfforts) === JSON.stringify({ high: "high" }),
     "the custom level must be written: " + JSON.stringify(written[2].reasoningEfforts));
@@ -1844,8 +1851,9 @@ officialPriority = 0;
 }
 
 /* ---- editing a pi-ai model: hidden fields and exact capacities survive --------
-   K/M is only the display spelling. A dialog save must not round 1048576 to 1000000
-   or drop fields the dialog does not show (compat, ...). */
+   K/M is display-only: decimal exact multiples keep DSH spelling, while binary-exact
+   values show as 1M/128K. A dialog save must still write 1048576 / 131072 unchanged
+   and never drop fields the dialog does not show (compat, ...). */
 {
   snapshot = { view: { writable: true, revision: 5, namespaces: [
     { ns: "llm-pi-ai", revision: 5, value: { providers: { preserveG: {
@@ -1862,8 +1870,8 @@ officialPriority = 0;
   exactRow().props.onClick();
   tree = render();
   expect(collect(tree, byAttr("model-dialog-context"))[0].props.value === "1M"
-    && collect(tree, byAttr("model-dialog-max"))[0].props.value === "131K",
-    "the dialog still shows compact K/M spellings");
+    && collect(tree, byAttr("model-dialog-max"))[0].props.value === "128K",
+    "binary-exact capacities must be shown as 128K/1M, never rounded to 131K");
   const beforeKeep = mutations.length;
   collect(tree, byAttr("model-dialog-name"))[0].props.onChange({ target: { value: "Exact 2" } });
   tree = render();
@@ -1891,6 +1899,175 @@ officialPriority = 0;
   const changed = mutations[mutations.length - 1].ops[0].value[0];
   expect(changed.contextWindow === 2000000 && changed.maxTokens === 131072 && changed.compat !== undefined,
     "a typed capacity must replace the old one while the other exact value/hidden fields stay: " + JSON.stringify(changed));
+}
+
+/* ---- auto-fetched modalities: absent stays Inherit, known catalog data prefills ----
+   DSH reports inputModalities only when known; /models for a custom gateway usually
+   omits it. Treating absent as false used to write input:["text"] into a vision-capable route. */
+{
+  const originalDiscover = scope.remote.llm.discoverModels;
+  const originalCatalogGroups = modelCatalog.groups;
+  try {
+    modelCatalog.groups = [
+      { id: "catalog-hint", models: [
+        { id: "from-catalog-vision", inputModalities: ["text", "image"] },
+        { id: "from-catalog-text", inputModalities: ["text"] }
+      ] }
+    ];
+    snapshot = { view: { writable: true, revision: 6, namespaces: [
+      { ns: "llm-pi-ai", revision: 6, value: { providers: { fetchUnknownG: {
+        displayName: "无模态网关", api: "openai-completions", baseURL: "https://unknown.example.com/v1", apiKeyEnv: "FETCHUNKNOWNG_API_KEY",
+        models: [{ id: "existing-model", input: ["text", "image"] }]
+      } } } }
+    ] } };
+    scope.remote.llm.discoverModels = async () => ({ ok: true, value: [
+      { id: "reported-vision", name: "Reported Vision", contextWindow: 131072, maxTokens: 131064, inputModalities: ["text", "image"] },
+      { id: "reported-text", contextWindow: 128000, inputModalities: ["text"] },
+      { id: "from-catalog-vision", contextWindow: 64000 },
+      { id: "from-catalog-text", contextWindow: 64000 },
+      { id: "unknown-vision", name: "Unknown Model", contextWindow: 131072, maxTokens: 8192 }
+    ] });
+    tree = render();
+    await tick();
+    tree = render();
+    expect(collect(tree, byAttr("page-model")).filter((row) => row.props["data-mo-id"] === "existing-model").length === 1,
+      "the fetch/tri-state fixture must render its saved model");
+    collect(tree, byAttr("page-models-fetch"))[0].props.onClick();
+    await tick();
+    tree = render();
+    const fetchItem = (id) => collect(tree, byAttr("fetch-item")).filter((item) => item.props["data-mo-id"] === id)[0];
+    expect(fetchItem("unknown-vision") !== undefined && fetchItem("from-catalog-vision") !== undefined,
+      "the gateway plus catalog-hint candidates must be listed");
+    const fetchItemText = (id) => (fetchItem(id) ? flattenText(fetchItem(id)).join(" ") : "");
+    expect(fetchItemText("unknown-vision").indexOf("图片能力未报告") !== -1,
+      "a model without reported modalities must be marked unknown, not silently text-only");
+    expect(fetchItemText("from-catalog-vision").indexOf("图片能力未报告") === -1
+      && fetchItemText("from-catalog-vision").indexOf("视觉") !== -1,
+      "a catalog-known vision model must be prefilled as vision");
+    expect(fetchItemText("from-catalog-text").indexOf("图片能力未报告") === -1,
+      "a catalog-known text-only model must not be marked unknown");
+    expect(fetchItemText("reported-vision").indexOf("128K") !== -1
+      && fetchItemText("reported-vision").indexOf("131K") === -1
+      && fetchItemText("reported-vision").indexOf("131072") === -1,
+      "a fetched 128KiB/binary capacity must be displayed as 128K, not decimal 131K or raw 131072");
+    expect(fetchItemText("reported-text").indexOf("128K") !== -1,
+      "an exact decimal multiple may still be shown as K (128000 -> 128K)");
+    expect(collect(tree, byAttr("fetch-input-hint")).length === 1
+      && flattenText(collect(tree, byAttr("fetch-input-hint"))[0]).join(" ").indexOf("不会写成仅文本") !== -1,
+      "the picker must explain that unreported capabilities stay Inherit");
+    const beforeAdoptUnknown = mutations.length;
+    collect(tree, byAttr("fetch-adopt"))[0].props.onClick();
+    await tick();
+    tree = render();
+    const adoptedWrite = mutations[mutations.length - 1];
+    expect(mutations.length === beforeAdoptUnknown + 1 && adoptedWrite !== undefined
+      && adoptedWrite.ns === "llm-pi-ai" && adoptedWrite.ops[0].path.join("/") === "providers/fetchUnknownG/models",
+      "adopting fetched models is still one models set");
+    const adoptedModels = adoptedWrite ? adoptedWrite.ops[0].value : [];
+    const adoptedModel = (id) => adoptedModels.filter((model) => model.id === id)[0];
+    const inputOf = (model) => (model !== undefined && Array.isArray(model.input) ? model.input.join(",") : undefined);
+    expect(inputOf(adoptedModel("existing-model")) === "text,image",
+      "the already saved model keeps its declared modalities");
+    expect(adoptedModel("unknown-vision") !== undefined && !("input" in adoptedModel("unknown-vision"))
+      && adoptedModel("unknown-vision").contextWindow === 131072,
+      "an unreported model must be written without input while keeping exact capacity: " + JSON.stringify(adoptedModel("unknown-vision")));
+    expect(inputOf(adoptedModel("reported-vision")) === "text,image"
+      && inputOf(adoptedModel("reported-text")) === "text",
+      "explicitly reported modalities must be written as reported");
+    expect(adoptedModel("reported-vision").contextWindow === 131072
+      && adoptedModel("reported-vision").maxTokens === 131064
+      && adoptedModel("reported-text").contextWindow === 128000,
+      "displaying 131072 as 128K / 131064 as 127.99K must not rewrite the stored integers: "
+        + JSON.stringify(adoptedModel("reported-vision")) + " / " + JSON.stringify(adoptedModel("reported-text")));
+    expect(inputOf(adoptedModel("from-catalog-vision")) === "text,image"
+      && inputOf(adoptedModel("from-catalog-text")) === "text",
+      "catalog-known modalities must prefill fetched candidates");
+
+    /* A saved model without input opens as Inherit; explicitly choosing Text only writes it. */
+    snapshot = { view: { writable: true, revision: 7, namespaces: [
+      { ns: "llm-pi-ai", revision: 7, value: { providers: { inheritG: {
+        displayName: "继承网关", api: "openai-completions", baseURL: "https://inherit.example.com/v1", apiKeyEnv: "INHERITG_API_KEY",
+        models: [
+          { id: "inherit-model", name: "Inherit Model" },
+          { id: "strata-shape", name: "Strata Shape", contextWindow: 131072, maxTokens: 131064 }
+        ]
+      } } } }
+    ] } };
+    tree = render();
+    await tick();
+    tree = render();
+    const inheritRow = () => collect(tree, byAttr("page-model")).filter((row) => row.props["data-mo-id"] === "inherit-model")[0];
+    expect(inheritRow() !== undefined && flattenText(inheritRow()).join(" ").indexOf("继承") !== -1,
+      "a model without an explicit input list must show Inherit in the list");
+    inheritRow().props.onClick();
+    tree = render();
+    expect(collect(tree, byAttr("model-dialog-input-option")).filter((node) => node.props["aria-checked"] === "true").map((node) => node.props["data-mo-id"]).join(",") === "inherit",
+      "a stored model without input must open the dialog on Inherit");
+    const beforeTextOnly = mutations.length;
+    collect(tree, byAttr("model-dialog-input-option")).filter((node) => node.props["data-mo-id"] === "text")[0].props.onClick();
+    tree = render();
+    expect(collect(tree, byAttr("model-dialog-input-option")).filter((node) => node.props["aria-checked"] === "true").map((node) => node.props["data-mo-id"]).join(",") === "text",
+      "choosing Text only must make it the active input mode");
+    collect(tree, byAttr("model-dialog-save"))[0].props.onClick();
+    await tick();
+    tree = render();
+    const textOnlyWrite = mutations[mutations.length - 1];
+    const textOnlyModel = textOnlyWrite && textOnlyWrite.ops && textOnlyWrite.ops[0].value ? textOnlyWrite.ops[0].value[0] : undefined;
+    expect(mutations.length === beforeTextOnly + 1 && textOnlyModel !== undefined
+      && Array.isArray(textOnlyModel.input) && textOnlyModel.input.join(",") === "text",
+      "explicitly choosing Text only must write input:[text]: " + JSON.stringify(textOnlyModel));
+
+    /* Strata reports context 131072 and output cap 131064 (context - its 8-token slack). Both
+       must use the same K/M display standard so the output never looks larger than the context. */
+    const strataRow = () => collect(tree, byAttr("page-model")).filter((row) => row.props["data-mo-id"] === "strata-shape")[0];
+    const strataRowText = strataRow() ? flattenText(strataRow()).join(" ") : "";
+    expect(strataRowText.indexOf("128K") !== -1 && strataRowText.indexOf("127.99K") !== -1,
+      "the Strata row must show context 128K and max output 127.99K, got " + strataRowText);
+    strataRow().props.onClick();
+    tree = render();
+    expect(collect(tree, byAttr("model-dialog-context"))[0].props.value === "128K"
+      && collect(tree, byAttr("model-dialog-max"))[0].props.value === "127.99K",
+      "the Strata dialog must abbreviate 131072 -> 128K and 131064 -> 127.99K, got "
+        + collect(tree, byAttr("model-dialog-context"))[0].props.value + " / " + collect(tree, byAttr("model-dialog-max"))[0].props.value);
+    collect(tree, byAttr("model-dialog-cancel"))[0].props.onClick();
+    tree = render();
+
+    /* New-provider draft fetch uses the same tri-state path; Create must not turn unknown into text-only. */
+    tree = render();
+    collect(tree, byAttr("page-provider-add"))[0].props.onClick();
+    tree = render();
+    collect(tree, byAttr("add-route"))[0].props.onChange({ target: { value: "unknownDraft" } });
+    tree = render();
+    collect(tree, byAttr("add-base-url"))[0].props.onChange({ target: { value: "https://unknown-draft.example.com/v1" } });
+    tree = render();
+    collect(tree, byAttr("add-fetch"))[0].props.onClick();
+    await tick();
+    tree = render();
+    expect(collect(tree, byAttr("fetch-item")).length === 5, "draft discovery must list the gateway models");
+    collect(tree, byAttr("fetch-adopt"))[0].props.onClick();
+    tree = render();
+    const draftItems = collect(tree, byAttr("add-model-item"));
+    expect(draftItems.filter((item) => item.props["data-mo-id"] === "unknown-vision").length === 1,
+      "draft adoption must keep the unknown candidate");
+    const beforeCreateUnknown = mutations.length;
+    collect(tree, byAttr("add-submit"))[0].props.onClick();
+    await tick();
+    tree = render();
+    const createUnknownWrite = mutations[mutations.length - 1];
+    expect(mutations.length === beforeCreateUnknown + 1 && createUnknownWrite !== undefined
+      && createUnknownWrite.ops[0].path.join("/") === "providers/unknownDraft",
+      "the new route must be created");
+    const createdUnknownModels = createUnknownWrite && createUnknownWrite.ops[0].value ? createUnknownWrite.ops[0].value.models : [];
+    const createdUnknown = createdUnknownModels.filter((model) => model.id === "unknown-vision")[0];
+    const createdCatVision = createdUnknownModels.filter((model) => model.id === "from-catalog-vision")[0];
+    expect(createdUnknown !== undefined && !("input" in createdUnknown),
+      "a new provider's auto-fetched unknown model must inherit, not be written text-only: " + JSON.stringify(createdUnknown));
+    expect(createdCatVision !== undefined && Array.isArray(createdCatVision.input) && createdCatVision.input.join(",") === "text,image",
+      "a new provider's catalog-known vision model must be prefilled");
+  } finally {
+    scope.remote.llm.discoverModels = originalDiscover;
+    modelCatalog.groups = originalCatalogGroups;
+  }
 }
 
 /* ---- 插件配置项：默认显示官方模型界面 -------------------------------------- */
@@ -1964,7 +2141,7 @@ officialPriority = 0;
   store.delete("dsh-model-organizer.showOfficialByDefault");
 }
 
-console.log("smoke: 3 seats + plugin config, read-only official rows, single-line model rows + details dialog + dialog focus trap, single-mutate model writes, fetch picker, add-provider, panel head with <2 providers, priority handover, settings/credential writes verified, reasoning-level repair verified, per-model effort memory verified, group expansion memory verified, built-in route editing verified, official route discovery verified, official row counts/badge verified, selection indicator verified, provider display-name editing verified, default-official preference verified, model field/capacity preservation verified");
+console.log("smoke: 3 seats + plugin config, read-only official rows, single-line model rows + details dialog + dialog focus trap, single-mutate model writes, fetch picker, add-provider, panel head with <2 providers, priority handover, settings/credential writes verified, reasoning-level repair verified, per-model effort memory verified, group expansion memory verified, built-in route editing verified, official route discovery verified, official row counts/badge verified, selection indicator verified, provider display-name editing verified, default-official preference verified, model field/capacity preservation verified, exact capacity display verified, unified K/M capacity display verified, auto-fetched modality inheritance verified");
 if (failures.length > 0) {
   console.error("FAIL\n - " + failures.join("\n - "));
   process.exitCode = 1;
